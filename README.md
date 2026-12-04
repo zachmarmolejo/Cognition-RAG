@@ -1,104 +1,124 @@
-# Table of Contents
-- [Cognition](#cognition)
-- [Project Info](#project-info)
-- [Demo](#demo)
-- [Setup](#setup)
-    - [OpenAI API Access](#openai-api-access)
-    - [Create Database](#create-database)
-    - [Querying the RAG Service](#querying-the-rag-service)
-    - [Running the WebUI and Python API](#running-the-webui-and-python-api)
+# Cognition RAG
 
-# Cognition
-Cognition is an advanced Retrieval-Augmented Generation (RAG) service. It is used with external data for specialized knowledge and will allow you to reference source information. In my case I use the service for offensive security related topics, however the data I use will not be provided in this project. This will be a usable project for your own data to be leveraged.
+Cognition is a Retrieval-Augmented Generation (RAG) service built in Python. It indexes your own markdown documents into a ChromaDB vector store and answers questions using relevant context retrieved from that store, falling back to the OpenAI API when no local match is found.
 
-# Project Info
-The RAG service uses these main components:
-- https://github.com/anse-app/anse -> Web UI
-- https://github.com/pixegami/langchain-rag-tutorial -> RAG functionality
-- Custom python API to handle the interactions between each component.
-- Usage is specific to OpenAI API.
+## Architecture
 
-# Demo
+```
+ Browser (anse Web UI)
+        |
+        v
+ FastAPI Middleware   (ChatAPI/Middleware/main.py)
+        |
+   +---------+
+   |         |
+   v         v
+ RAG DB    OpenAI API
+ (ChromaDB)  (fallback)
+```
 
-[Screencast from 10-25-24 09:50:43.webm](https://github.com/user-attachments/assets/2940b174-7c28-4c28-9e5e-6229e6663963)
+1. **Web UI** -- [anse](https://github.com/anse-app/anse), an open-source chat interface. Clone it separately (see Setup below).
+2. **Middleware** -- A FastAPI server that receives chat-completion requests, queries the local vector store first, and falls back to the OpenAI API when no relevant context is found.
+3. **RAG pipeline** -- Uses LangChain + ChromaDB + OpenAI embeddings to ingest markdown files and answer questions with source citations.
 
----
+## Prerequisites
 
-# Setup
-## OpenAI API Access
-You will need an OpenAI API key, which will require an account setup with OpenAI.
-- For testing purposes, you can set the API key and Project ID in a profile config, or store in environment variables.
+- Python 3.10+
+- An [OpenAI API key](https://platform.openai.com/api-keys)
+- Node.js / pnpm (for the anse Web UI)
+
+## Setup
+
+### 1. Clone and install dependencies
 
 ```bash
-~/Lab/Cognition$ cat ~/.bashrc | grep export | grep -E "(API|PROJECT)"
-export OPENAI_API_KEY="sk-proj-yLzdiljr..."
-export PROJECT_ID="proj_hLb6r..."
+git clone https://github.com/zachmarmolejo/Cognition-RAG.git
+cd Cognition-RAG
+
+# Create a virtualenv (recommended)
+python3 -m venv .venv
+source .venv/bin/activate
+
+pip install -r RAG/Project/requirements.txt
+pip install "unstructured[md]"
 ```
-## Create Database
-- Within the `RAG/Project` directory, create subdirectories `data/ingest`.
-- Store the files you want processed in the ingest folder as markdown files, the naming convention does not matter.
+
+### 2. Configure environment variables
+
+Create a `.env` file in the project root (or export the variables):
 
 ```bash
-~/Lab/Cognition/RAG/Project/data$ tree | head
-.
-└── ingest
-    ├── 00 - AD High-Level Overview.md
-    ├── 00 - ADCS.md
-    ├── 00 - AWS Security Notes.md
-    ├── 00 - AWS.md
-    ├── 00 - Abusing Group Policy.md
-    ├── 00 - Admin Shell.md
-    ├── 00 - AppLocker.md
-    ├── 00 - Auth Bypasses.md
+# Required
+OPENAI_API_KEY=sk-...
+
+# Optional -- all have sensible defaults
+# CHROMA_PATH=RAG/Project/chroma
+# DATA_PATH=RAG/Project/data/ingest
+# CHUNK_SIZE=2000
+# CHUNK_OVERLAP=100
+# SIMILARITY_THRESHOLD=0.7
+# K_RESULTS=5
+# MODEL_NAME=gpt-4o-mini
+# CORS_ORIGINS=http://localhost:3000,http://localhost:5173
 ```
-- Once the files are added, run the `create_database.py` script to populate the database.
-- I like to add a time check to see how long it takes.
+
+### 3. Ingest your documents
+
+Place markdown files in `RAG/Project/data/ingest/`, then build the vector store:
 
 ```bash
-time python3 create_database.py
+cd RAG/Project
+python3 create_database.py
 ```
 
-## Querying the RAG Service
-- After the database is complete, you can test the base functonality with `query_data.py`
+### 4. Start the middleware
 
-```bash
-python3 query_data.py "[Message(role='user', content='what is red teaming')]" 2>/dev/null
-```
-
-## Running the WebUI and Python API
-Note for the python API, you will need to edit the `query_data.py` path.
-
-```python
-async def request_data_from_rag_database(msg):
-    # RAG Addition
-    rag_script = "/path/to/query_data.py"
-
-    query_text = str(msg)
-```
-
-I typically run this in a tmux session for ease of use
-```bash
-tmux new -s RAG
-```
-Running the Web UI
-```bash
-cd ChatAPI/WebUI/anse
-./run.sh
-```
-Running the python API
 ```bash
 cd ChatAPI/Middleware
-./run.sh
+uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-Once the services are running you can navigate to `http://localhost:3000` in a browser. 
-- The python API goes in the Base URL section at `http://127.0.0.1:8000`.
+### 5. Start the Web UI
 
----
+Clone the anse Web UI into `ChatAPI/WebUI/`:
 
-![Screenshot from 2024-11-27 11-44-45](https://github.com/user-attachments/assets/cf5826ad-f69e-4c66-b8d8-b5a681a79f5e)
+```bash
+cd ChatAPI/WebUI
+git clone https://github.com/anse-app/anse.git
+cd anse
+pnpm install
+pnpm run dev
+```
 
----
+Open `http://localhost:3000` and set the Base URL to `http://127.0.0.1:8000`.
 
+## Running tests
 
+```bash
+pip install pytest
+pytest
+```
 
+## Configuration reference
+
+All parameters live in `RAG/Project/config.py` and are overridable via environment variables:
+
+| Variable | Default | Description |
+|---|---|---|
+| `CHROMA_PATH` | `RAG/Project/chroma` | ChromaDB persist directory |
+| `DATA_PATH` | `RAG/Project/data/ingest` | Source markdown directory |
+| `CHUNK_SIZE` | `2000` | Text splitter chunk size |
+| `CHUNK_OVERLAP` | `100` | Overlap between chunks |
+| `SIMILARITY_THRESHOLD` | `0.7` | Minimum relevance score |
+| `K_RESULTS` | `5` | Number of similar docs to retrieve |
+| `MODEL_NAME` | `gpt-4o-mini` | OpenAI chat model |
+| `CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Allowed CORS origins (comma-separated) |
+
+## Credits
+
+- Web UI: [anse](https://github.com/anse-app/anse)
+- RAG tutorial base: [pixegami/langchain-rag-tutorial](https://github.com/pixegami/langchain-rag-tutorial)
+
+## License
+
+[MIT](LICENSE)
