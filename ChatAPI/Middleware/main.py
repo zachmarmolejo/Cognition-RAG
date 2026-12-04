@@ -1,36 +1,60 @@
+"""
+FastAPI middleware that sits between the anse Web UI and the RAG service.
+
+Incoming chat-completion requests are first answered by the RAG database.
+If no relevant documents are found the request is forwarded to the OpenAI
+API as a fallback.
+"""
+
+import sys
+from pathlib import Path
+from typing import List
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from typing import List
 from openai import OpenAI
 import logging
-import subprocess
-import os
 
+# ---------------------------------------------------------------------------
+# Make the RAG project importable so we can call query_data.query() directly
+# instead of shelling out via subprocess.
+# ---------------------------------------------------------------------------
+_rag_project_dir = str(Path(__file__).resolve().parent.parent.parent / "RAG" / "Project")
+if _rag_project_dir not in sys.path:
+    sys.path.insert(0, _rag_project_dir)
 
+from query_data import query as rag_query  # noqa: E402
+from config import CORS_ORIGINS  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# App setup
+# ---------------------------------------------------------------------------
 app = FastAPI()
-
 
 client = OpenAI()
 
-# Configure Logging
+# Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Setting origins to run against local endpoint
-origins = ["*"] # bad practice but it works
-
+# CORS -- configurable via CORS_ORIGINS env var (comma-separated).
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+
+# ---------------------------------------------------------------------------
+# Request / response models
+# ---------------------------------------------------------------------------
 class Message(BaseModel):
     role: str = Field(..., description="Role of the message sender, e.g., 'user'")
     content: str = Field(..., description="Content of the message")
+
 
 class RequestModel(BaseModel):
     messages: List[Message] = Field(..., description="List of messages")
@@ -40,9 +64,22 @@ class RequestModel(BaseModel):
     stream: bool = Field(..., description="Whether to stream the response")
 
 
-# Send data to OpenAI API
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _build_conversation_history(messages: List[Message]) -> str:
+    """Format the conversation history from the message list."""
+    history = ""
+    for msg in messages[:-1]:  # everything except the latest message
+        if msg.role == "user":
+            history += f"\nQuestion: {msg.content}\n"
+        elif msg.role == "assistant":
+            history += f"\nAnswer: {msg.content}\n"
+    return history
+
+
 async def forward_request_to_openai(data: RequestModel):
-    
+    """Send data to the OpenAI API."""
     try:
         response_content = ""
         stream = client.chat.completions.create(
@@ -50,63 +87,44 @@ async def forward_request_to_openai(data: RequestModel):
             messages=[message.model_dump() for message in data.messages],
             max_tokens=data.max_tokens,
             temperature=data.temperature,
-            stream=data.stream
+            stream=data.stream,
         )
 
         for chunk in stream:
             if chunk.choices[0].delta.content is not None:
-                #print(chunk.choices[0].delta.content, end="")
                 response_content += chunk.choices[0].delta.content
 
-        logger.info(f"OpenAI API request successful: {response_content}")
-        return {"choices": [{"message": {"role": "user", "content": response_content}}]}
+        logger.info("OpenAI API request successful")
+        return {"choices": [{"message": {"role": "assistant", "content": response_content}}]}
     except KeyError as e:
-        logger.error(f"OpenAI API request failed: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"OpenAI API request failed: {str(e)}")
+        logger.error(f"OpenAI API request failed: {e}")
+        raise HTTPException(status_code=500, detail=f"OpenAI API request failed: {e}")
 
-async def request_data_from_rag_database(msg):
-    # RAG Addition
-    rag_script = "/home/parallels/Lab/Cognition/RAG/Project/query_data.py"
 
-    query_text = str(msg)
+async def request_data_from_rag_database(messages: List[Message]):
+    """Query the local RAG database directly (no subprocess)."""
+    if not messages:
+        return {"choices": [{"message": {"role": "assistant", "content": "Unable to find matching results."}}]}
 
-    #pattern = r"content='([^']*)'\)"
-    #match = re.findall(pattern, input_string)
+    question = messages[-1].content
+    conversation_history = _build_conversation_history(messages)
 
-    # pull the last instance of content each time to query against
-    #query_text = match[-1]
+    logger.info(f"RAG query: {question}")
 
-    # Uncomment for debugging
-    print("Data LOG to RAG: " + query_text)
+    result = rag_query(question=question, conversation_history=conversation_history)
+    return {"choices": [{"message": {"role": "assistant", "content": result}}]}
 
-    try:
-        result = subprocess.run(
-            ["python3", rag_script, query_text],
-            capture_output=True,
-            text=True,
-            check=True,
-            env=os.environ.copy(),
-            cwd=os.path.dirname(rag_script)
-        )
 
-        #print("Output:\n", result.stdout)
-        return {"choices": [{"message": {"role": "user", "content": result.stdout}}]}
-    except subprocess.CalledProcessError as e:
-        print(f"Error: {e.stderr}")
-
+# ---------------------------------------------------------------------------
+# Endpoint
+# ---------------------------------------------------------------------------
 @app.post("/v1/chat/completions")
 async def process_request(request: RequestModel):
-
     response = await request_data_from_rag_database(request.messages)
-    response_string = str(response)
+    response_content = response["choices"][0]["message"]["content"]
 
-    print("RAG Info: " + response_string)
-
-    if "Unable to find matching results." not in response_string:
+    if "Unable to find matching results." not in response_content:
         return response
     else:
-        #print ("Direct Request: " + str(request))
         response = await forward_request_to_openai(request)
-        # Uncomment for debugging
-        # print("API Response: " + str(response))
         return response

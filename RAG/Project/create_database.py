@@ -1,24 +1,24 @@
-# from langchain.document_loaders import DirectoryLoader
+"""
+Build (or rebuild) the ChromaDB vector store from markdown documents.
+
+Usage::
+
+    python create_database.py
+"""
+
 from langchain_community.document_loaders import DirectoryLoader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain.schema import Document
-# from langchain.embeddings import OpenAIEmbeddings
 from langchain_openai import OpenAIEmbeddings
 from langchain_community.vectorstores import Chroma
-import openai 
 from dotenv import load_dotenv
 import os
 import shutil
 
-# Load environment variables. Assumes that project contains .env file with API keys
-load_dotenv()
-#---- Set OpenAI API key 
-# Change environment variable name from "OPENAI_API_KEY" to the name given in 
-# your .env file.
-openai.api_key = os.environ['OPENAI_API_KEY']
+from config import CHROMA_PATH, DATA_PATH, CHUNK_SIZE, CHUNK_OVERLAP
 
-CHROMA_PATH = "chroma"
-DATA_PATH = "data/ingest"
+# Load environment variables from .env if present.
+load_dotenv()
 
 
 def main():
@@ -40,17 +40,18 @@ def load_documents():
 
 def split_text(documents: list[Document]):
     text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=2000,
-        chunk_overlap=100,
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP,
         length_function=len,
         add_start_index=True,
     )
     chunks = text_splitter.split_documents(documents)
     print(f"Split {len(documents)} documents into {len(chunks)} chunks.")
 
-    document = chunks[10]
-    print(document.page_content)
-    print(document.metadata)
+    if chunks:
+        sample = chunks[min(10, len(chunks) - 1)]
+        print(sample.page_content)
+        print(sample.metadata)
 
     return chunks
 
@@ -61,10 +62,10 @@ def save_to_chroma(chunks: list[Document]):
         shutil.rmtree(CHROMA_PATH)
 
     # Create a new DB from the documents.
-    db = Chroma.from_documents(
+    # Chroma >= 0.4 auto-persists, so no explicit db.persist() call needed.
+    Chroma.from_documents(
         chunks, OpenAIEmbeddings(), persist_directory=CHROMA_PATH
     )
-    db.persist()
     print(f"Saved {len(chunks)} chunks to {CHROMA_PATH}.")
 
 
